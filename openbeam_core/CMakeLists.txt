@@ -33,6 +33,24 @@ target_include_directories(openbeam_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inc
 install(TARGETS openbeam_core RUNTIME DESTINATION bin LIBRARY DESTINATION lib ARCHIVE DESTINATION lib)
 install(FILES include/openbeam_core.h DESTINATION include)
 
+# This elastic centerline solver has its own C API. Keep it out of the
+# JBeam objects shared with the MuJoCo plugin and out of ordinary builds.
+option(OPENBEAM_ENABLE_STRAND "Build the optional Strand C API in openbeam_core" OFF)
+if(OPENBEAM_ENABLE_STRAND)
+    set(OPENBEAM_STRAND_INCLUDE_DIR "" CACHE PATH "BOARS physics directory containing Strand.h")
+    if(NOT EXISTS "${OPENBEAM_STRAND_INCLUDE_DIR}/Strand.h")
+        message(FATAL_ERROR "Set OPENBEAM_STRAND_INCLUDE_DIR to the directory containing Strand.h")
+    endif()
+    target_sources(openbeam_core PRIVATE src/openbeam_strand.cpp)
+    target_include_directories(openbeam_core PRIVATE "${OPENBEAM_STRAND_INCLUDE_DIR}")
+    target_compile_definitions(openbeam_core PRIVATE OPENBEAM_CORE_BUILD_SHARED)
+    install(FILES include/openbeam_strand.h DESTINATION include)
+
+    add_executable(openbeam_strand_tests tests/openbeam_strand_tests.cpp)
+    target_link_libraries(openbeam_strand_tests PRIVATE openbeam_core)
+    add_test(NAME openbeam_strand_tests COMMAND openbeam_strand_tests)
+endif()
+
 add_executable(openbeam_core_tests tests/openbeam_core_tests.cpp)
 target_link_libraries(openbeam_core_tests PRIVATE openbeam_core)
 add_test(NAME openbeam_core_tests COMMAND openbeam_core_tests)
