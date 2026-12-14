@@ -75,20 +75,23 @@ along the cable, and a `.materials` file that gives the lattice its physics:
 What is approximate, and how far:
 
 - **EA is effective.** Real copper makes a cable nearly inextensible, which an
-  explicit integrator follows only at a tiny step. With 1600 N the cable runs
-  at a 33 µs step. One fibre strain sets both the bend radius at which the
+  explicit integrator follows only at a tiny step. The shipped demos use a
+  33 µs step with their original assets. One fibre strain sets both the bend radius at which the
   copper yields and the pull at which it yields in tension (EA r / R_yield). So
   this cable yields under about 20 N of pull, where a real Cat6's copper
   yields near its 110 N rated pulling tension. A route that pulls a cable taut
   is penalised early. Give a cable held at both ends some slack before moving
   it, as a technician would. To study pulling itself, use `--ea 51000`, which
-  makes the two agree for Cat6, at the 5 µs step `make_cable.py` then prints.
+  brings the yield pull close to 110 N. Use the smaller step printed for
+  that cable.
 - **The damage law's driver is accumulated plastic strain.** That is right for
   a monotonic overload but conservative for many small bends: by Coffin–Manson,
   copper survives about a hundred times more accumulated plastic strain at a
   1 % amplitude.
-- **The lattice shears.** Its bays shear as well as bend, which costs 7 % of
-  stiffness in a cantilever (below).
+- **The lattice shears.** The generator matches small-strain EA and EI in a
+  repeating bay, accounting for the inclination of the diagonals and the
+  deformation of the braced sections. Coarse bays still shear appreciably in
+  a cantilever. The linear beam formula also omits finite rotations.
 - **Resolution.** A bend much tighter than one section spacing (20 mm in the
   Cat6 cable) is beyond what the lattice resolves. The twist elements fade out
   in such kinks rather than push them apart.
@@ -103,31 +106,25 @@ the same section, which knows nothing of the 3-D lattice.
 
 | Check | OpenBeam | Theory | Difference |
 | --- | --- | --- | --- |
-| Cantilever sag under its own weight, 0.14 m | 10.10 mm | 9.42 mm (w L⁴ / 8 EI) | +7.2 % (the lattice's bays also shear) |
-| Peak moment, bent to R 300 mm (elastic) | 0.00648 N·m | 0.00653 N·m | −0.8 %; no set, as theory says |
-| Peak moment, bent to R 70 mm (past yield) | 0.02146 N·m | 0.02176 N·m | −1.4 % |
-| Permanent set after R 70 mm, unloaded | 311 mm | 314 mm | +1.0 % in curvature |
-| Torque at 0.5 rad of twist | 0.003968 N·m | GJ θ / L = 0.003969 N·m | −0.02 %. The elements are sized from GJ, so this checks the implementation, not GJ |
-| Coil memory in MuJoCo: wound round a 120 mm spool, let go on a desk | keeps a 243.8 mm coil | 242.4 mm (fibre model, free) | +0.6 % |
+| Self-weight sag, 137.5 mm free span, 12 bays total | 9.630 mm | 9.424 mm (w L⁴ / 8 EI) | +2.19 % |
+| Self-weight sag, 146.875 mm free span, 48 bays total | 12.205 mm | 12.269 mm | −0.52 % |
+| Axial reaction at 96.875 µm extension, 155 mm free span | 1.000665 N | 1 N | +0.066 % |
+| Peak moment at R 300 mm (elastic) | 0.006804 N·m | 0.006698 N·m | +1.58 % |
+| Peak moment at R 70 mm (past yield) | 0.022003 N·m | 0.022315 N·m | −1.40 % |
+| Permanent curvature after unloading from R 70 mm | 3.221 m⁻¹ | 3.181 m⁻¹ | +1.26 % |
+| Torque at 0.5 rad of twist | 0.003968 N·m | 0.003969 N·m | −0.03 % |
+
+The table uses freshly generated cables. The first two rows keep the overall
+length at 150 mm and clamp two sections. The refinement test also holds the
+**free span** at 150 mm. At 12, 24 and 48 total bays, measured errors against
+the linear formula were +1.85 %, −0.07 % and −0.51 %. Separate unit force and
+end moment checks use the serialized springs and conductor moduli to test EA
+and EI directly. Moment and permanent set use the generated fibre model.
 
 ```bash
-python -m pytest validation -q               # the first five rows, about 25 s (the coil: mujoco/tests)
+python -m pytest validation -q
 python validation/bending_rig.py 0.08 0.05   # more bend radii, printed
 ```
-
-<details>
-<summary><b>Validation suite: 4 passed</b></summary>
-
-```text
-$ python -m pytest validation -v
-validation/test_cable_physics.py::test_cantilever_sag_matches_euler_bernoulli PASSED
-validation/test_cable_physics.py::test_bending_stiffness_and_no_set_below_yield PASSED
-validation/test_cable_physics.py::test_permanent_set_matches_fibre_theory PASSED
-validation/test_cable_physics.py::test_torsion_matches_st_venant PASSED
-4 passed
-```
-
-</details>
 
 ### Calibration
 
@@ -230,7 +227,17 @@ README](lerobot/openbeam_cable/README.md) gives the details.
 
 ### Cables in your own scene
 
-`make_cable.py` takes a cable's data. Its own `--help` gives every option.
+`make_cable.py` writes `my_cable.jbeam` and `my_cable.materials` in the
+current directory unless you supply `--out`. Each endpoint carries half
+a segment of cable mass. A plug adds its own mass. The generator bounds
+the step for the straight lattice using all incident springs and dampers,
+including twist, the boot and plug, with up to 6/s of node damping.
+
+**Use the step for the generated pair.** Pass `--json` and use
+`max_stable_step_s` in seconds, or a smaller step down to the core minimum
+of 1 µs. Check large bends and contacts in your scene. The checked-in Cat6
+files and their 33 µs demo settings are a matched set from the earlier
+generator. Replacing those files also requires updating the host steps.
 
 ```bash
 python assets/make_cable.py --out my_cable.jbeam --length 1.5 --rj45
@@ -245,7 +252,7 @@ from Python with the plugin's exported calls:
 <instance name="cable">
   <config key="jbeam" value="my_cable.jbeam"/>
   <config key="materials" value="my_cable.materials"/>
-  <config key="step" value="0.000033"/>           <!-- below the step make_cable.py printed -->
+  <config key="step" value="0.000020"/>           <!-- for the 1.5 m RJ45 example above -->
   <config key="node_radius" value="0.00118"/>     <!-- the contact radius it printed -->
   <config key="node_damping" value="6"/>
   <config key="friction" value="0.5 0.4"/>        <!-- static, sliding -->
@@ -267,7 +274,7 @@ In Isaac Sim, the same options are `SoftBody` arguments. Kinematic colliders
 are plain USD prims that your script or controller moves:
 
 ```python
-cable = SoftBody("my_cable.jbeam", materials="my_cable.materials", step=33e-6, node_radius=0.00118,
+cable = SoftBody("my_cable.jbeam", materials="my_cable.materials", step=20e-6, node_radius=0.00118,
                  node_damping=6.0, friction=(0.5, 0.4), kinematic_colliders=["/World/Gripper/Grip", "/World/Outlet"],
                  attach=[("s0_*", "/World/Outlet"), ("s1_*", "/World/Outlet")])
 cable.attach("rj_*", "/World/Gripper/Grip")      # at the next physics step
@@ -651,7 +658,7 @@ Pixel observations need OpenGL. On a headless Linux machine, set
 | Core contract tests | `build_windows.ps1` / `build_linux.sh` (CTest) | a C++ compiler | Windows, Linux |
 | MuJoCo plugin and cable demos (11) | `python -m pytest mujoco/tests` | `mujoco==4.0.0` | Windows, Linux |
 | Isaac extension binding (6) | `python -m pytest isaacsim/tests` | NumPy | Windows, Linux |
-| Cable physics validation (4) | `python -m pytest validation` | NumPy | Windows, Linux |
+| Cable physics validation (14) | `python -m pytest validation` | NumPy | Windows, Linux |
 | Isaac extension in Isaac Sim (5) | `<isaac-sim>/python.bat isaacsim/tests/isaac_coupling_check.py --app physics` (or `viewer`, `stock`) | Isaac Sim 6.2 | no |
 | Isaac extension in the GUI | see below | Isaac Sim 6.2, an RTX GPU | no |
 | LeRobot environments (22) | `python -m pytest lerobot/tests` | `lerobot==0.7.0`, `mujoco==4.0.0`; OpenGL for 4 pixel tests | Windows (without the pixel tests), Linux |
@@ -672,8 +679,9 @@ What each covers:
   undamaged.
 - **Isaac extension, outside Isaac:** the ctypes binding: load and rest, a bad
   path, momentum, reset digests, damage readout, a cable's twist elements.
-- **Cable validation:** cantilever sag, elastic bending with no set, the set
-  past yield, and torsion, each against theory (see [Validation](#validation)).
+- **Cable validation** covers fixed-span refinement, axial reaction, unit
+  loads, mass and step checks, bending, permanent set and torsion
+  (see [Validation](#validation)).
 - **Isaac extension, inside Isaac:** Kit enables it; momentum against a free
   PhysX sphere (0.1 %); the wrecking ball; stop resets; the Window menu action
   builds the scene, and the crate moves after Play.

@@ -20,8 +20,8 @@ check, not a restatement.
 
 from __future__ import annotations
 
+import json
 import math
-import re
 import subprocess
 import sys
 import tempfile
@@ -38,28 +38,32 @@ class Cable:
     """A generated cable: its JBeam, materials and lattice data."""
 
     def __init__(self, length=0.3, segment=0.01, section=4, extra=(), directory: Path | None = None):
-        self.length, self.segment, self.section = length, segment, section
-        self.sections = round(length / segment) + 1
         directory = directory or Path(tempfile.mkdtemp(prefix="openbeam_cable_"))
         self.jbeam = directory / f"cable_n{section}.jbeam"
         out = subprocess.run([sys.executable, str(REPO / "assets/make_cable.py"), "--out", str(self.jbeam),
-                              "--length", str(length), "--segment", str(segment), "--section", str(section), *extra],
+                              "--length", str(length), "--segment", str(segment), "--section", str(section),
+                              "--json", *extra],
                              check=True, capture_output=True, text=True).stdout
-        self.max_step = float(out.split("largest stable step")[1].split("us")[0]) * 1e-6
+        info = json.loads(out)
+        self.length, self.segment = info["length_m"], info["segment_m"]
+        self.section, self.sections = info["per_section"], info["sections"]
+        self.ea, self.ei = info["ea_n"], info["ei_n_m2"]
+        self.max_step = info["max_stable_step_s"]
+        self.node_damping = info["node_damping_per_s"]
+        self.k_diag = info["diagonal_spring_n_m"]
+        self.lattice_radius = info["lattice_radius_m"]
         self.materials = self.jbeam.with_suffix(".materials")
         text = self.materials.read_text()
-        self.lattice_radius = float(text.split("lattice radius")[1].split()[0])
         rows = [l.split() for l in text.splitlines() if l and not l.startswith("#")]
         (_, _, self.area, self.e_long, self.yield_long, self.hard_long, _, _), = [
             tuple(map(float, r)) for r in rows if r[0] != "twist"]
         self.gj = float(text.split("twist elements: GJ")[1].split()[0])     # the cable's, N m^2
-        self.k_diag = [float(x) for x in re.findall(r'"beamSpring": ([0-9.e+-]+)', self.jbeam.read_text())][1]
 
     def world(self, gravity=(0.0, 0.0, 0.0)) -> core.World:
         w = core.World(self.jbeam)
         w.load_materials(self.materials)
-        w.set_step(0.6 * self.max_step)
-        w.set_node_damping(6.0)
+        w.set_step(self.max_step)
+        w.set_node_damping(self.node_damping)
         w.set_gravity(gravity)
         return w
 
@@ -199,21 +203,49 @@ def twist_test(cable: Cable, angle: float = 0.5, seconds: float = 0.5, settle: f
             "yielded": s["beams_deformed"], "torn": s["beams_broken"]}
 
 
-def cantilever_sag(cable: Cable, seconds: float = 2.5) -> tuple[float, float]:
-    """Tip sag of the cable clamped at one end under gravity, and Euler-Bernoulli's w L^4 / 8 EI."""
-    w = cable.world(gravity=(0.0, 0.0, -9.81))
+def _clamp_root(cable: Cable, w: core.World) -> int:
+    if cable.sections < 3 or w.node_count != cable.sections * cable.section:
+        raise ValueError("the uniform cantilever needs at least two bays and no plug")
     clamp = w.add_collider(core.SHAPE_BOX, (0.002, 0.002, 0.002))
     w.set_collider_state(clamp, (0, 0, 0), (1, 0, 0, 0), (0, 0, 0), (0, 0, 0))
     for k in (0, 1):
         w.attach(f"s{k}_*", clamp)
+    return clamp
+
+
+def cantilever_sag(cable: Cable, seconds: float = 2.5) -> tuple[float, float]:
+    """Tip drop under uniform self-weight and Euler-Bernoulli's w L^4 / 8 EI."""
+    w = cable.world(gravity=(0.0, 0.0, -9.81))
+    clamp = _clamp_root(cable, w)
+    initial = cable.centreline(w)
+    free = initial[-1, 0] - initial[1, 0]  # measured from the last fixed section
     for _ in range(int(seconds / 0.01)):
         w.set_collider_state(clamp, (0, 0, 0), (1, 0, 0, 0), (0, 0, 0), (0, 0, 0))
         w.advance(0.01)
-    sag = -float(cable.centreline(w)[-1, 2])
-    free = cable.length - cable.segment
+        if not np.isfinite(w.positions()).all():
+            raise FloatingPointError("nonfinite cantilever position")
+    sag = float(initial[-1, 2] - cable.centreline(w)[-1, 2])
     weight_per_m = w.total_mass * 9.81 / cable.length
-    ei = 0.002   # make_cable.py's default
-    return sag, weight_per_m * free ** 4 / (8 * ei)
+    return sag, float(weight_per_m * free ** 4 / (8 * cable.ei))
+
+
+def axial_reaction(cable: Cable, displacement: float) -> float:
+    """Stretch the free span over 0.2 s, hold until 0.75 s and average the last 0.25 s."""
+    w = cable.world()
+    clamp = _clamp_root(cable, w)
+    end = w.add_collider(core.SHAPE_BOX, (0.002, 0.002, 0.002))
+    w.set_collider_state(end, (cable.length, 0, 0), (1, 0, 0, 0), (0, 0, 0), (0, 0, 0))
+    w.attach(f"s{cable.sections - 1}_*", end)
+    forces = []
+    for tick in range(75):
+        x = cable.length + displacement * min(1.0, tick / 20)
+        speed = displacement / 0.2 if tick < 20 else 0.0
+        w.set_collider_state(clamp, (0, 0, 0), (1, 0, 0, 0), (0, 0, 0), (0, 0, 0))
+        w.set_collider_state(end, (x, 0, 0), (1, 0, 0, 0), (speed, 0, 0), (0, 0, 0))
+        w.advance(0.01)
+        if tick >= 50:
+            forces.append(-w.collider_wrench(end, (x, 0, 0))[0][0])
+    return float(np.mean(forces))
 
 
 if __name__ == "__main__":

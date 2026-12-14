@@ -7,11 +7,9 @@ Geometry. A cable is a prism lattice: N nodes per cross-section (default
 Longitudinal beams carry tension and bending; ring beams (sides and braces)
 hold each section's shape; two helices of diagonal beams resist shear and
 torsion. (In a straight chain of single nodes, skip beams give no bending
-stiffness to first order.) With s the segment length and the diagonals, nearly
-parallel to the axis, at k_diag = c k_long (c about 0.5):
-  axial stiffness  EA = N (1 + 2 c) k_long s
-  bending          EI = N k_long s r^2 (0.5 + c cos^2(pi / N))
-which the script solves for k_long and r_lattice. N = 4 or more keeps the
+stiffness to first order.) The script solves for k_long and r_lattice from
+the small-strain EA and EI of a repeating bay, including inclined diagonals
+and deformation of the braced rings. N = 4 or more keeps the
 cross-section symmetric about both bending axes; with N = 3 a fibre that has
 yielded tilts the section's stiff axes, and in-plane bending then drags the
 cable out of plane, exaggerating its permanent set.
@@ -52,8 +50,9 @@ What is physical and what is not:
     its conductors, and the cable never takes the set it should;
   - EA is an effective value: copper cables are nearly inextensible, which an
     explicit integrator follows only with a tiny step. The defaults stretch
-    about 0.06 % under 1 N. The script prints the largest stable step for what
-    it writes. One fibre strain sets both the yield radius in bending and the
+    about 0.06 % under 1 N. The printed step is a conservative bound for the
+    straight lattice with up to 6/s of node drag. Check contact and large
+    deformations separately. One fibre strain sets both the yield radius and the
     pull at which the conductors yield in tension, EA r / R_yield, so a
     reduced EA also lowers that pull: about 20 N with the defaults, where a
     real Cat6's copper yields near its 110 N rated pulling tension. A cable
@@ -61,7 +60,7 @@ What is physical and what is not:
     practice; to study pulling itself, raise EA (about 51 kN makes the two
     agree for Cat6) and run at the smaller step it prints.
 
-  python make_cable.py --out cat6_cable.jbeam --rj45          # Cat6 with an RJ45 plug
+  python make_cable.py --out my_cable.jbeam --rj45          # Cat6 with an RJ45 plug
   python make_cable.py --out lc_fibre.jbeam --diameter 0.002 --mass-per-metre 0.0095 \\
       --ei 0.0001 --ea 800 --min-bend-radius 0.0075 --yield-radius 0.05
 """
@@ -69,12 +68,52 @@ What is physical and what is not:
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from pathlib import Path
 
 # An RJ45 plug with its boot: 30 x 12 x 14 mm, 8 g (plug about 2 g, boot and strain relief the rest).
 RJ45_SIZE = (0.030, 0.012, 0.014)
 RJ45_MASS = 0.008
+NODE_DAMPING = 6.0  # /s, as in the validation rig
+
+
+def bay_rigidities(s: float, n: int, r: float) -> tuple[float, float]:
+    """Periodic EA and EI per unit longitudinal spring, for the fully braced regular ring."""
+    a = math.pi / n
+    b = 2 * r * math.sin(a)
+    d = math.hypot(s, b)
+    q, p = s / d, b / d
+    c = 0.5 * q
+
+    def diagonal(j):
+        # Rigid sections give c*q^2 (project elongation and force). Opposite
+        # diagonals cancel axial warping. In the section plane, extension drives
+        # radial dilation (harmonic j=1), bending the second harmonic (j=2).
+        # The sum of squared chord extensions over all braces and sides is
+        # n/(4 sin^2(j*a)) times the sum over sides. Minimise the energy
+        # 2c(q*u + p*v)^2 + (s/b) n/(4 sin^2(j*a)) v^2 over side extension v
+        # for prescribed axial displacement u at the diagonal midpoint.
+        return c * q**2 / (1 + 4 * p**3 * math.sin(j * a)**2 / n)
+
+    ea = n * s * (1 + 2 * diagonal(1))
+    ei = n * s * r**2 * (0.5 + diagonal(2) * math.cos(a)**2)
+    return ea, ei
+
+
+def size_bay(s: float, n: int, ea: float, ei: float) -> tuple[float, float]:
+    """Match EI/EA by radius, then scale all springs together to match EA."""
+    # The longitudinal members alone give EI >= n*s*r^2/2 and EA <= 2*n*s
+    # including diagonals, so the upper radius brackets the target.
+    lo, hi = 0.0, 2 * math.sqrt(ei / ea)
+    for _ in range(48):
+        r = (lo + hi) / 2
+        axial, bending = bay_rigidities(s, n, r)
+        if bending / axial < ei / ea:
+            lo = r
+        else:
+            hi = r
+    return r, ea / axial
 
 
 def build(args) -> tuple[str, str, dict]:
@@ -82,16 +121,12 @@ def build(args) -> tuple[str, str, dict]:
     sections = max(2, round(length / segment) + 1)
     s = length / (sections - 1)
     n = args.section
-    c = 0.5                                               # k_diag / k_long, refined below
-    for _ in range(20):
-        k_long = args.ea / (n * (1.0 + 2.0 * c) * s)
-        r = math.sqrt(args.ei / (n * k_long * s * (0.5 + c * math.cos(math.pi / n) ** 2)))
-        ring = 2.0 * r * math.sin(math.pi / n)            # one side of the cross-section
-        diag = math.hypot(s, ring)
-        c = 0.5 * s / diag
-    node_mass = args.mass_per_metre * length / (n * sections)
+    r, k_long = size_bay(s, n, args.ea, args.ei)
+    ring = 2.0 * r * math.sin(math.pi / n)
+    diag = math.hypot(s, ring)
+    node_mass = args.mass_per_metre * s / n               # each bay contributes half to either end
     k_ring = k_long * s / ring                            # as stiff per unit length as the fibres
-    k_diag = c * k_long
+    k_diag = 0.5 * s / diag * k_long
 
     def damp(k: float, m: float) -> float:               # a fraction of critical, per beam
         return 2.0 * args.damping_ratio * math.sqrt(k * m)
@@ -131,51 +166,81 @@ def build(args) -> tuple[str, str, dict]:
         # Rigid next to the cable: stiff, yet stable at the step the cable needs.
         k_plug = 0.15 * plug_mass * (2.0 / (1.5 * 60e-6)) ** 2 / 7
 
-    def rows(pairs):
-        return [f'        ["{a}", "{b}"],' for a, b in pairs]
-
-    def node_rows(entries):
-        return [f'        ["{n}", {x:.6f}, {y:.6f}, {z:.6f}],' for n, x, y, z in entries]
+    # A shared station carries two half-bays, an end station just one.
+    masses = {}
+    for i in range(sections):
+        m = node_mass * (0.5 if i in (0, sections - 1) else 1.0)
+        for j in range(n):
+            masses[nid(i, j)] = m
+    for name, *_ in plug_nodes:
+        masses[name] = plug_mass
 
     lines = ["{", f'"{args.name}": {{',
              f'    "information": {{"name": "OpenBeam cable {args.name}", "authors": "OpenBeam"}},',
              '    "slotType": "main",',
              '    "nodes": [',
-             '        ["id", "posX", "posY", "posZ"],',
-             f'        {{"nodeWeight": {node_mass:.6g}, "frictionCoef": 0.8}},']
-    lines += node_rows(nodes)
-    if plug_nodes:
-        lines += [f'        {{"nodeWeight": {plug_mass:.6g}, "frictionCoef": 0.5}},']
-        lines += node_rows(plug_nodes)
+             '        ["id", "posX", "posY", "posZ"],']
+    for entries, friction in ((nodes, 0.8), (plug_nodes, 0.5)):
+        last_mass = None
+        for name, x, y, z in entries:
+            if masses[name] != last_mass:
+                last_mass = masses[name]
+                lines.append(f'        {{"nodeWeight": {last_mass:.9g}, "frictionCoef": {friction}}},')
+            lines.append(f'        ["{name}", {x:.9g}, {y:.9g}, {z:.9g}],')
     lines[-1] = lines[-1].rstrip(",")
     # Beam order matters: the .materials file addresses beams by index.
-    lines += ["    ],", '    "beams": [', '        ["id1:", "id2:"],',
-              f'        {{"beamSpring": {k_long:.6g}, "beamDamp": {damp(k_long, node_mass):.6g}, '
-              '"beamDeform": "FLT_MAX", "beamStrength": "FLT_MAX"},']
-    lines += rows(beams_long)
-    # A strain-relief boot behind the plug: an elastic sleeve whose bending stiffness tapers from boot_ei
-    # times the cable's at the plug to the cable's own over boot_length, so a bend there spreads instead of
-    # concentrating where the cable meets the rigid plug. It stiffens the segments' jacket (diagonals).
-    cos2 = math.cos(math.pi / n) ** 2
+    lines += ["    ],", '    "beams": [', '        ["id1:", "id2:"],']
+    springs = dict.fromkeys(masses, 0.0)
+    dashpots = dict.fromkeys(masses, 0.0)
+    previous = None
 
-    def boot_factor(i: int) -> float:
-        d = length - (i + 0.5) * s                           # the segment's centre from the plug
+    def beam(a, b, k):
+        nonlocal previous
+        # Twice the reduced mass preserves the original equal-mass damping.
+        ma, mb = masses[a], masses[b]
+        damping = damp(k, 2 * ma * mb / (ma + mb))
+        for key in (a, b):
+            springs[key] += k
+            dashpots[key] += damping
+        if previous != (k, damping):
+            limits = ', "beamDeform": "FLT_MAX", "beamStrength": "FLT_MAX"' if previous is None else ""
+            lines.append(f'        {{"beamSpring": {k:.9g}, "beamDamp": {damping:.9g}{limits}}},')
+            previous = k, damping
+        lines.append(f'        ["{a}", "{b}"],')
+
+    # Taper the jacket without changing the conductors. With diagonal and
+    # ring multipliers f and g, the jacket's bending compliance relative to
+    # the bare jacket is (1/f + h/g)/(1+h), from bay_rigidities above.
+    fibre_ei = 0.5 * n * k_long * s * r**2
+    h = 4 * (ring / diag)**3 * math.sin(2 * math.pi / n)**2 / n
+
+    def boot_factors(i: int) -> tuple[float, float]:
+        d = length - (i + 0.5) * s
         if not plug_nodes or args.boot_length <= 0 or d >= args.boot_length:
-            return 1.0
-        ei_multiple = 1.0 + (args.boot_ei - 1.0) * (1.0 - d / args.boot_length)
-        return (ei_multiple * (0.5 + c * cos2) - 0.5) / (c * cos2)
+            return 1.0, 1.0
+        extra_ei = args.ei * (args.boot_ei - 1) * (1 - d / args.boot_length)
+        extra = extra_ei / (args.ei - fibre_ei)
+        # Keep the ring unchanged unless it would account for over half
+        # the target compliance. Then split compliance equally, avoiding
+        # a singular or negative diagonal stiffness on short bays.
+        if 1 - extra * h >= (1 + h) / 2:
+            return (1 + extra) / (1 - extra * h), 1.0
+        f = 2 * (1 + extra) / (1 + h)
+        return f, h * f
 
-    factors = [boot_factor(i) for i in range(sections - 1)]
-    per_segment = 2 * n
-    for i, f in enumerate(factors):
-        if i == 0 or f != factors[i - 1]:
-            lines += [f'        {{"beamSpring": {f * k_diag:.6g}, "beamDamp": {damp(f * k_diag, node_mass):.6g}}},']
-        lines += rows(beams_diag[i * per_segment:(i + 1) * per_segment])
-    lines += [f'        {{"beamSpring": {k_ring:.6g}, "beamDamp": {damp(k_ring, node_mass):.6g}}},']
-    lines += rows(beams_ring)
-    if plug_beams:
-        lines += [f'        {{"beamSpring": {k_plug:.6g}, "beamDamp": {damp(k_plug, plug_mass):.6g}}},']
-        lines += rows(plug_beams)
+    factors = [boot_factors(i) for i in range(sections - 1)]
+    for a, b in beams_long:
+        beam(a, b, k_long)
+    for index, (a, b) in enumerate(beams_diag):
+        beam(a, b, k_diag * factors[index // (2 * n)][0])
+    braces = n * (n - 1) // 2
+    for index, (a, b) in enumerate(beams_ring):
+        i = index // braces
+        # A shared ring receives half the jacket contribution from either bay.
+        left, right = factors[max(0, i - 1)][1], factors[min(i, sections - 2)][1]
+        beam(a, b, k_ring * (left + right) / 2)
+    for a, b in plug_beams:
+        beam(a, b, k_plug)
     lines[-1] = lines[-1].rstrip(",")
     lines += ["    ]", "}", "}", ""]
 
@@ -219,23 +284,42 @@ def build(args) -> tuple[str, str, dict]:
     gj_twist = max(0.0, gj - gj_lattice)
     materials += (f"# twist elements: GJ {gj:.4g} N m^2 for the cable, {gj_lattice:.3g} from the lattice's diagonals\n"
                   f"twist 0 {n} {sections} {gj_twist:.6g} {args.damping_ratio:.6g}\n")
-    k_node = 2 * k_long + (n - 1) * k_ring + 4 * max(factors) * k_diag
-    max_step = 2.0 / math.sqrt(k_node / node_mass)
-    if gj_twist > 0:
-        max_step = min(max_step, 2.0 / math.sqrt(4 * (gj_twist / s) / (n * node_mass * r * r)))
-    if plug_nodes:
-        max_step = min(max_step, 2.0 / math.sqrt(7 * k_plug / plug_mass))
+    # Bound twist in the same nodal units. For a straight regular section,
+    # roll^2 <= sum(|displacement|^2)/(n*r^2). The core uses reduced polar
+    # inertia for each twist damper, including bays next to an endpoint.
+    arm = n * r**2
+    for i in range(sections - 1):
+        ia, ib = (masses[nid(j, 0)] * arm for j in (i, i + 1))
+        k = gj_twist / s
+        damping = damp(k, ia * ib / (ia + ib))
+        for station in (i, i + 1):
+            for j in range(n):
+                springs[nid(station, j)] += k / arm
+                dashpots[nid(station, j)] += damping / arm
+
+    # For linear kick-drift require h^2 K + 2h C < 4M. Bound each squared
+    # relative displacement by twice the sum at its ends. With incident
+    # totals k,d this gives k*h^2 + 2*(d + node_drag*m/2)*h < 2m per node.
+    # Leave 10% headroom and respect the core's upper limit. Never round up
+    # to the core's minimum if the mesh would require a smaller step.
+    max_step = 0.0005
+    for name, mass in masses.items():
+        d = dashpots[name] + NODE_DAMPING * mass / 2
+        limit = 2 * mass / (math.sqrt(d * d + 2 * mass * springs[name]) + d)
+        max_step = min(max_step, 0.9 * limit)
     yield_pull = args.ea * eps_y
     info = {"sections": sections, "axial_yield_pull_n": yield_pull, "per_section": n, "nodes": len(nodes) + len(plug_nodes),
             "beams": n_long + n_diag + len(beams_ring) + len(plug_beams), "lattice_radius_m": r,
-            "node_mass_kg": node_mass, "max_stable_step_s": max_step,
+            "length_m": length, "segment_m": s, "ea_n": args.ea, "ei_n_m2": args.ei,
+            "diagonal_spring_n_m": k_diag, "node_damping_per_s": NODE_DAMPING,
+            "node_mass_kg": node_mass, "end_node_mass_kg": node_mass / 2, "max_stable_step_s": max_step,
             "contact_radius_m": max(0.0, args.diameter / 2.0 - r), "gj_n_m2": gj, "gj_lattice_n_m2": gj_lattice}
     return "\n".join(lines), materials, info
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", type=Path, default=Path(__file__).with_name("cat6_cable.jbeam"))
+    ap.add_argument("--out", type=Path, default=Path("my_cable.jbeam"), help="output path (default: my_cable.jbeam)")
     ap.add_argument("--name", default="cable", help="the JBeam part name")
     ap.add_argument("--length", type=float, default=1.0, help="m")
     ap.add_argument("--segment", type=float, default=0.025, help="m between cross-sections")
@@ -261,16 +345,28 @@ def main() -> int:
                     help="m; the RJ45's strain-relief boot behind the plug (0: none)")
     ap.add_argument("--boot-ei", type=float, default=3.0,
                     help="the boot's bending stiffness at the plug as a multiple of the cable's, tapering to 1")
+    ap.add_argument("--json", action="store_true", help="print generation data including the step in seconds")
     args = ap.parse_args()
+    if any(isinstance(v, float) and not math.isfinite(v) for v in vars(args).values()):
+        ap.error("all physical parameters must be finite")
+    if args.section < 3 or min(args.length, args.segment, args.ea, args.ei, args.mass_per_metre) <= 0:
+        ap.error("need at least 3 nodes per section and positive length, spacing, EA, EI and mass per metre")
+    if args.damping_ratio < 0 or args.boot_ei < 1:
+        ap.error("need nonnegative damping and a boot stiffness multiple of at least 1")
     if not args.min_bend_radius < args.yield_radius or not 0 < args.damage_strain < args.break_strain:
         ap.error("need min bend radius < yield radius and 0 < damage strain < break strain")
     text, materials, info = build(args)
+    if info["max_stable_step_s"] < 1e-6:
+        ap.error("step below the core minimum of 1 us: use longer segments, fewer section nodes or lower stiffness")
     args.out.write_bytes(text.encode("utf-8"))
     sidecar = args.out.with_suffix(".materials")
     sidecar.write_bytes(materials.encode("utf-8"))
+    if args.json:
+        print(json.dumps(info, allow_nan=False))
+        return 0
     print(f"wrote {args.out} and {sidecar.name}: {info['nodes']} nodes, {info['beams']} beams; lattice radius "
-          f"{1000 * info['lattice_radius_m']:.2f} mm, node mass {1000 * info['node_mass_kg']:.3f} g; "
-          f"largest stable step {1e6 * info['max_stable_step_s']:.0f} us; "
+          f"{1000 * info['lattice_radius_m']:.2f} mm, interior node mass {1000 * info['node_mass_kg']:.3f} g; "
+          f"recommended step {info['max_stable_step_s']} s; "
           f"contact radius {1000 * info['contact_radius_m']:.2f} mm; GJ {info['gj_n_m2']:.3g} N m^2 "
           f"({info['gj_lattice_n_m2']:.2g} from the lattice); the conductors yield under an axial pull of "
           f"{info['axial_yield_pull_n']:.0f} N")
