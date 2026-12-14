@@ -10,7 +10,7 @@
   patch panel. MuJoCo provides the scene and the gripper, a mocap body that
   grips the plug through the OpenBeam collider "grip" (cable_demo.py calls
   openbeam_mujoco_attach). No MuJoCo body is tied to the cable, so MuJoCo steps
-  at 2 ms while OpenBeam substeps at 33 us.
+  at 2 ms while OpenBeam substeps at about 17.684 us.
 
   The jbeam and materials paths are relative: run from assets/, or set
   OPENBEAM_ASSET_DIR (cable_demo.py does).
@@ -24,7 +24,7 @@
         <config key="jbeam" value="cat6_cable.jbeam"/>
         <config key="materials" value="cat6_cable.materials"/>
         <config key="pos" value="-0.45 0.25 0.0"/>
-        <config key="step" value="0.000033"/>
+        <config key="step" value="1.7683754449671248e-05"/>
         <config key="node_radius" value="0.00118"/>
         <config key="node_damping" value="6"/>
         <config key="release" value="0.05"/>

@@ -15,7 +15,7 @@ an [OpenBeam](../../README.md) structure simulated through MuJoCo's
 
 | | |
 | --- | --- |
-| Scene | A desk, a wall outlet at (−0.30, 0.25), a D-ring at x 0.18 to 0.30, and a 1U patch panel whose open port lies 6 cm left to 8 cm right of the ring. Every route leaves at least 6 cm of the cable as slack. MuJoCo 4.0 runs at a 2 ms step and OpenBeam at 33 µs. |
+| Scene | A desk, a wall outlet at (−0.30, 0.25), a D-ring at x 0.18 to 0.30, and a 1U patch panel whose open port lies 6 cm left to 8 cm right of the ring. Every route leaves at least 6 cm of the cable as slack. MuJoCo 4.0 runs at a 2 ms step and OpenBeam at about 17.684 µs. |
 | Cable | `cat6_cable.jbeam` and `cat6_cable.materials`, from the repository's `assets/make_cable.py`. Their properties are listed in [Cable model](#cable-model). |
 | Gripper | A mocap body that moves towards the action's target at up to 0.4 m/s and 3 rad/s. Closing it takes the plug if the plug is within 15 mm. |
 | Control | 20 Hz. An episode lasts at most 200 steps (10 s). |
@@ -100,8 +100,7 @@ obs, info = env.reset(seed=[0, 1])
 
 On Windows, give `hub_path` as a relative path: LeRobot splits it at the first
 `:`. Also keep `use_async_envs=False`: LeRobot 0.7.0 starts its workers with
-the `forkserver` method, which Windows does not have. An episode runs at about
-half real time on one CPU core.
+the `forkserver` method, which Windows does not have.
 
 `OpenBeamCableEnv.expert_action()` is a scripted expert for demonstrations. It
 works in five moves:
@@ -114,7 +113,7 @@ works in five moves:
    actually is.
 
 On the first twelve seeds it latches the plug every time, with the cable
-through the ring, no damage, and the tightest bend 50 to 55 mm.
+through the ring, no damage, and the tightest bend 46.6 to 56.5 mm.
 
 ## Licence
 

@@ -111,7 +111,9 @@ def run(frames: Path | None = None) -> dict:
     sys.path.insert(0, str(HERE.parent / "validation"))
     from bending_rig import Cable
 
-    theory_kappa = Cable(length=0.2, segment=SEGMENT).theory_set(SPOOL_RADIUS + 0.003)
+    # The generator chooses the bracing from the mesh. Match the wound specimen.
+    cable = Cable(length=(SECTIONS - 1) * SEGMENT, segment=SEGMENT)
+    theory_kappa = cable.theory_set(SPOOL_RADIUS + 0.003)
     s = data.sensordata[sensor: sensor + 6]
     return {
         "spool_radius_mm": 1000 * SPOOL_RADIUS,

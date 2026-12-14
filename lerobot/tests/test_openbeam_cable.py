@@ -5,8 +5,7 @@
 
 They need the MuJoCo plugin build (build_windows.ps1 or build_linux.sh) and a venv
 with lerobot and mujoco (README.md). Tests of pixel observations need OpenGL
-(on a headless Linux machine, MUJOCO_GL=egl or osmesa) and skip without it. An
-episode runs at about half real time, so these take a few minutes.
+(on a headless Linux machine, MUJOCO_GL=egl or osmesa) and skip without it.
 """
 
 from __future__ import annotations

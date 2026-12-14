@@ -9,7 +9,10 @@ hold each section's shape; two helices of diagonal beams resist shear and
 torsion. (In a straight chain of single nodes, skip beams give no bending
 stiffness to first order.) The script solves for k_long and r_lattice from
 the small-strain EA and EI of a repeating bay, including inclined diagonals
-and deformation of the braced rings. N = 4 or more keeps the
+and deformation of the braced rings. On even rings with excessive shear
+compliance the generator also connects opposing nodes across the bay.
+Use --shear-bracing on or off to hold the topology fixed across lengths.
+N = 4 or more keeps the
 cross-section symmetric about both bending axes; with N = 3 a fibre that has
 yielded tilts the section's stiff axes, and in-plane bending then drags the
 cable out of plane, exaggerating its permanent set.
@@ -76,15 +79,22 @@ from pathlib import Path
 RJ45_SIZE = (0.030, 0.012, 0.014)
 RJ45_MASS = 0.008
 NODE_DAMPING = 6.0  # /s, as in the validation rig
+# An opposite pair of nodes can also be joined across the bay. Give each
+# such brace twice the axial rigidity of a conductor (a design choice).
+CROSS_EA_RATIO = 2.0
+# Scale the rings with the sum of nominal member rigidities across a
+# bay: one conductor, two half-rigidity helices and the optional brace.
+BRACED_RING_RATIO = (2 + CROSS_EA_RATIO) / 2
 
 
-def bay_rigidities(s: float, n: int, r: float) -> tuple[float, float]:
+def bay_rigidities(s: float, n: int, r: float, cross: bool = False) -> tuple[float, float]:
     """Periodic EA and EI per unit longitudinal spring, for the fully braced regular ring."""
     a = math.pi / n
     b = 2 * r * math.sin(a)
     d = math.hypot(s, b)
     q, p = s / d, b / d
     c = 0.5 * q
+    ring_ratio = BRACED_RING_RATIO if cross else 1.0
 
     def diagonal(j):
         # Rigid sections give c*q^2 (project elongation and force). Opposite
@@ -92,23 +102,34 @@ def bay_rigidities(s: float, n: int, r: float) -> tuple[float, float]:
         # radial dilation (harmonic j=1), bending the second harmonic (j=2).
         # The sum of squared chord extensions over all braces and sides is
         # n/(4 sin^2(j*a)) times the sum over sides. Minimise the energy
-        # 2c(q*u + p*v)^2 + (s/b) n/(4 sin^2(j*a)) v^2 over side extension v
+        # 2c(q*u + p*v)^2 + ring_ratio*(s/b) n/(4 sin^2(j*a)) v^2 over side extension v
         # for prescribed axial displacement u at the diagonal midpoint.
-        return c * q**2 / (1 + 4 * p**3 * math.sin(j * a)**2 / n)
+        return c * q**2 / (1 + 4 * p**3 * math.sin(j * a)**2 / (n * ring_ratio))
 
-    ea = n * s * (1 + 2 * diagonal(1))
+    if cross:
+        # With a unit axial strain and radial dilation v, the two diagonal
+        # families share the same relaxed ring. Their normalized energies
+        # are x*(1+B*v)^2 and y*(1+D*v)^2. All the ring chords together
+        # contribute ring_ratio*n*r^2/(s*b)*v^2. Eliminate v by minimization.
+        B, D = (b / s)**2, (2 * r / s)**2
+        x, y = q**3, CROSS_EA_RATIO / (1 + D)**1.5
+        relief = (x * B + y * D)**2 / (x * B**2 + y * D**2 + ring_ratio * n * r**2 / (s * b))
+        ea = n * s * (1 + x + y - relief)
+    else:
+        ea = n * s * (1 + 2 * diagonal(1))
+    # A diameter brace has zero midpoint offset. The second harmonic
+    # displaces its opposite ends equally, so it adds no linear EI or GJ.
     ei = n * s * r**2 * (0.5 + diagonal(2) * math.cos(a)**2)
     return ea, ei
 
 
-def size_bay(s: float, n: int, ea: float, ei: float) -> tuple[float, float]:
+def size_bay(s: float, n: int, ea: float, ei: float, cross: bool = False) -> tuple[float, float]:
     """Match EI/EA by radius, then scale all springs together to match EA."""
-    # The longitudinal members alone give EI >= n*s*r^2/2 and EA <= 2*n*s
-    # including diagonals, so the upper radius brackets the target.
-    lo, hi = 0.0, 2 * math.sqrt(ei / ea)
+    # Per unit spring EI >= n*s*r^2/2 and EA <= n*s*(2 + cross ratio).
+    lo, hi = 0.0, math.sqrt(2 * (2 + (CROSS_EA_RATIO if cross else 0)) * ei / ea)
     for _ in range(48):
         r = (lo + hi) / 2
-        axial, bending = bay_rigidities(s, n, r)
+        axial, bending = bay_rigidities(s, n, r, cross)
         if bending / axial < ei / ea:
             lo = r
         else:
@@ -122,10 +143,24 @@ def build(args) -> tuple[str, str, dict]:
     s = length / (sections - 1)
     n = args.section
     r, k_long = size_bay(s, n, args.ea, args.ei)
+    # Estimate the shear part of the transverse tip-force compliance:
+    # (L/GA)/(L^3/3EI), with one bay in the clamp. Project a unit shear
+    # onto both helices. Add diameter braces only on shear-soft meshes
+    # where the larger calibrated section still fits inside the jacket.
+    side = 2 * r * math.sin(math.pi / n)
+    d = math.hypot(s, side)
+    ga = n * s * (0.5 * s / d * k_long) * (side / d)**2
+    shear_ratio = 3 * args.ei / (ga * max(s, length - s)**2)
+    cross = False
+    if args.shear_bracing == "on" or (args.shear_bracing == "auto" and n % 2 == 0 and shear_ratio > 0.01):
+        radius, spring = size_bay(s, n, args.ea, args.ei, cross=True)
+        if args.shear_bracing == "on" or 2 * radius <= args.diameter:
+            r, k_long, cross = radius, spring, True
     ring = 2.0 * r * math.sin(math.pi / n)
     diag = math.hypot(s, ring)
     node_mass = args.mass_per_metre * s / n               # each bay contributes half to either end
-    k_ring = k_long * s / ring                            # as stiff per unit length as the fibres
+    ring_ratio = BRACED_RING_RATIO if cross else 1.0
+    k_ring = ring_ratio * k_long * s / ring
     k_diag = 0.5 * s / diag * k_long
 
     def damp(k: float, m: float) -> float:               # a fraction of critical, per beam
@@ -212,7 +247,7 @@ def build(args) -> tuple[str, str, dict]:
     # ring multipliers f and g, the jacket's bending compliance relative to
     # the bare jacket is (1/f + h/g)/(1+h), from bay_rigidities above.
     fibre_ei = 0.5 * n * k_long * s * r**2
-    h = 4 * (ring / diag)**3 * math.sin(2 * math.pi / n)**2 / n
+    h = 4 * (ring / diag)**3 * math.sin(2 * math.pi / n)**2 / (n * ring_ratio)
 
     def boot_factors(i: int) -> tuple[float, float]:
         d = length - (i + 0.5) * s
@@ -233,6 +268,11 @@ def build(args) -> tuple[str, str, dict]:
         beam(a, b, k_long)
     for index, (a, b) in enumerate(beams_diag):
         beam(a, b, k_diag * factors[index // (2 * n)][0])
+    if cross:
+        k_cross = CROSS_EA_RATIO * k_long * s / math.hypot(s, 2 * r)
+        for i in range(sections - 1):
+            for j in range(n):
+                beam(nid(i, j), nid(i + 1, (j + n // 2) % n), k_cross)
     braces = n * (n - 1) // 2
     for index, (a, b) in enumerate(beams_ring):
         i = index // braces
@@ -263,7 +303,7 @@ def build(args) -> tuple[str, str, dict]:
         capacity = (sigma_y + h * 0.5 * (onset + at_break)) * max(at_break - onset, 1e-9)
         return area, e, sigma_y, h, onset, capacity
 
-    n_long, n_diag = len(beams_long), len(beams_diag)
+    n_long, n_diag = len(beams_long), len(beams_diag) + (len(beams_long) if cross else 0)
     mat_long = material(k_long, s)
     fmt = "{} {} {:.6g} {:.6g} {:.6g} {:.6g} {:.6g} {:.6g}"
     materials = "\n".join([
@@ -311,6 +351,7 @@ def build(args) -> tuple[str, str, dict]:
     info = {"sections": sections, "axial_yield_pull_n": yield_pull, "per_section": n, "nodes": len(nodes) + len(plug_nodes),
             "beams": n_long + n_diag + len(beams_ring) + len(plug_beams), "lattice_radius_m": r,
             "length_m": length, "segment_m": s, "ea_n": args.ea, "ei_n_m2": args.ei,
+            "shear_braced": cross, "unbraced_tip_shear_ratio": shear_ratio,
             "diagonal_spring_n_m": k_diag, "node_damping_per_s": NODE_DAMPING,
             "node_mass_kg": node_mass, "end_node_mass_kg": node_mass / 2, "max_stable_step_s": max_step,
             "contact_radius_m": max(0.0, args.diameter / 2.0 - r), "gj_n_m2": gj, "gj_lattice_n_m2": gj_lattice}
@@ -324,6 +365,8 @@ def main() -> int:
     ap.add_argument("--length", type=float, default=1.0, help="m")
     ap.add_argument("--segment", type=float, default=0.025, help="m between cross-sections")
     ap.add_argument("--section", type=int, default=4, help="nodes per cross-section, 3 or more (default 4)")
+    ap.add_argument("--shear-bracing", choices=("auto", "on", "off"), default="auto",
+                    help="add across-bay diameter braces on even rings (auto above 1%% estimated tip shear)")
     ap.add_argument("--diameter", type=float, default=0.006, help="m (Cat6: 6 to 6.5 mm)")
     ap.add_argument("--mass-per-metre", type=float, default=0.043, help="kg/m (Cat6: about 0.043)")
     ap.add_argument("--ea", type=float, default=1600.0, help="effective axial stiffness, N")
@@ -351,6 +394,8 @@ def main() -> int:
         ap.error("all physical parameters must be finite")
     if args.section < 3 or min(args.length, args.segment, args.ea, args.ei, args.mass_per_metre) <= 0:
         ap.error("need at least 3 nodes per section and positive length, spacing, EA, EI and mass per metre")
+    if args.shear_bracing == "on" and args.section % 2:
+        ap.error("diameter braces need an even number of nodes per section")
     if args.damping_ratio < 0 or args.boot_ei < 1:
         ap.error("need nonnegative damping and a boot stiffness multiple of at least 1")
     if not args.min_bend_radius < args.yield_radius or not 0 < args.damage_strain < args.break_strain:

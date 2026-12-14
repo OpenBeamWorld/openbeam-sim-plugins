@@ -105,6 +105,6 @@ def test_cable_materials_add_twist():
     assert w.twist().shape == (40,)
     with pytest.raises(ValueError):
         w.add_rod_twist(0, 4, 42, 0.001)                                  # past the cable's 41 sections
-    w.set_step(0.000033)
+    w.set_step(2.777777777777778e-05)
     w.advance(0.05)
     assert np.abs(w.twist()).max() < 1e-3                                 # at rest: no roll

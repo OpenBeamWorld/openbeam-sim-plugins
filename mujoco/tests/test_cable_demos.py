@@ -3,7 +3,7 @@
 
     python -m pytest mujoco/tests -q
 
-The demo checks run the demos as shipped (about 30 s together) and hold them to
+The demo checks run the demos as shipped and hold them to
 what the README reports: physics outcomes, not scripted ones.
 """
 
@@ -28,7 +28,7 @@ MOCAP_XML = """<mujoco>
   <extension><plugin plugin="openbeam.softbody"><instance name="cable">
     <config key="jbeam" value="cat6_coil.jbeam"/>
     <config key="materials" value="cat6_coil.materials"/>
-    <config key="step" value="0.000033"/>
+    <config key="step" value="2.777777777777778e-05"/>
     <config key="colliders" value="grip"/>
     <config key="attach" value="s0_*:grip s1_*:grip"/>
   </instance></plugin></extension>

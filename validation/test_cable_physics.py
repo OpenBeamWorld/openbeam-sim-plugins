@@ -24,20 +24,41 @@ def cable():
     return Cable(length=0.2, segment=0.01)
 
 
-def test_cantilever_sag_matches_euler_bernoulli():
-    """Keep the original 12-bay geometry and tolerance for comparison."""
-    sag, theory = cantilever_sag(Cable(length=0.15, segment=0.0125))
-    assert sag == pytest.approx(theory, rel=0.1)
+def elastica_sag(span):
+    """Inextensible heavy elastica, for the short elastic cantilevers here."""
+    # Normalized arc coordinate u. Integrate theta'' = -q (1-u) cos(theta)
+    # back from theta'(1)=0, then forward from theta(0)=0. The fixed point
+    # converges for these modest loads. Use nominal inputs independently
+    # of the lattice, including the density and undeformed length.
+    u = np.linspace(0, 1, 1025)
+    q = 0.043 * 9.81 * span**3 / 0.002
+
+    def integral(f):
+        return np.r_[0, np.cumsum((f[1:] + f[:-1]) * (0.5 / (len(u) - 1)))]
+
+    angle = np.zeros_like(u)
+    for _ in range(40):
+        curvature = integral((q * (1 - u) * np.cos(angle))[::-1])[::-1]
+        new = integral(curvature)
+        if np.max(np.abs(new - angle)) < 1e-12:
+            return span * integral(np.sin(new))[-1]
+        angle = new
+    raise AssertionError("elastica reference did not converge")
 
 
-@pytest.mark.parametrize("segments,tolerance", [(12, 0.03), (24, 0.01), (48, 0.01)])
-def test_refinement_at_fixed_free_span(segments, tolerance):
-    """One bay lies inside the clamp. Allow more shear deflection for the coarsest mesh."""
-    spacing = 0.15 / (segments - 1)
-    cable = Cable(length=segments * spacing, segment=spacing)
+@pytest.mark.parametrize("segments,length", [(12, 0.15), (24, 0.15), (48, 0.15), (32, 0.16),
+                                              (12, None), (24, None), (48, None)])
+def test_cantilever_sag_matches_euler_bernoulli(segments, length):
+    """One bay lies inside the clamp. None holds the free span fixed at 150 mm."""
+    if length is None:
+        length = 0.15 * segments / (segments - 1)
+    spacing = length / segments
+    span = length - spacing
+    cable = Cable(length=length, segment=spacing)
     sag, theory = cantilever_sag(cable)
-    assert theory == pytest.approx(0.043 * 9.81 * 0.15**4 / (8 * 0.002), rel=1e-5)
-    assert sag == pytest.approx(theory, rel=tolerance)
+    assert theory == pytest.approx(0.043 * 9.81 * span**4 / (8 * 0.002), rel=1e-5)
+    assert sag == pytest.approx(theory, rel=0.007)
+    assert sag == pytest.approx(elastica_sag(span), rel=0.007)
 
 
 def test_axial_reaction():
@@ -46,10 +67,13 @@ def test_axial_reaction():
     assert axial_reaction(cable, 0.155 / 1600) == pytest.approx(1.0, rel=0.005)
 
 
-@pytest.mark.parametrize("n", [4, 5, 8])
-def test_small_strain_rigidities(n):
-    """Virtual unit pull and pure end couple on the serialized truss, independent of sag."""
-    cable = Cable(length=0.075, segment=0.003125, section=n, extra=("--ea", "1250", "--ei", "0.0024"))
+@pytest.mark.parametrize("n,segments,length,ea,ei", [
+    (4, 24, 0.075, 1250, 0.0024), (5, 24, 0.075, 1250, 0.0024), (8, 24, 0.075, 1250, 0.0024),
+    (4, 12, 0.15, 1600, 0.002), (4, 15, 0.18, 1900, 0.0017),
+])
+def test_small_strain_rigidities(n, segments, length, ea, ei):
+    """Virtual pull, end couple and transverse tip load on the serialized truss."""
+    cable = Cable(length=length, segment=length / segments, section=n, extra=("--ea", str(ea), "--ei", str(ei)))
     w = cable.world()
     x = w.positions()
     springs = []
@@ -70,20 +94,23 @@ def test_small_strain_rigidities(n):
         gradient = np.r_[-dx, dx] / length
         stiffness[np.ix_(dofs, dofs)] += k * np.outer(gradient, gradient)
     free = stiffness[6*n:, 6*n:]  # fix the first two sections
-    loads = np.zeros((len(free), 2))
+    loads = np.zeros((len(free), 3))
     z = x[-n:, 2] - x[-n:, 2].mean()
     loads[-3*n::3, 0] = 1 / n
     loads[-3*n::3, 1] = z / (z @ z)
-    extension, rotation = np.diag(loads.T @ np.linalg.solve(free, loads))
+    loads[-3*n+2::3, 2] = 1 / n
+    extension, rotation, transverse = np.diag(loads.T @ np.linalg.solve(free, loads))
     span = x[-1, 0] - x[n, 0]
     # Allow for end effects where the clamp prevents section relaxation.
-    assert span / extension == pytest.approx(1250, rel=0.003)
-    assert span / rotation == pytest.approx(0.0024, rel=0.003)
+    assert span / extension == pytest.approx(ea, rel=0.003)
+    assert span / rotation == pytest.approx(ei, rel=0.003)
+    assert transverse == pytest.approx(span**3 / (3 * ei), rel=0.01)
 
 
-def test_endpoint_masses_and_step():
+@pytest.mark.parametrize("bracing", ["auto", "off"])
+def test_endpoint_masses_and_step(bracing):
     """The 24-bay octagonal cable used to diverge in the first 10 ms with half end masses."""
-    cable = Cable(length=0.15, segment=0.00625, section=8)
+    cable = Cable(length=0.15, segment=0.00625, section=8, extra=("--shear-bracing", bracing))
     masses = []
     for row in json.loads(cable.jbeam.read_text())["cable"]["nodes"][1:]:
         if isinstance(row, dict):
@@ -122,9 +149,10 @@ def test_step_accounts_for_plug_boot_twist_and_damping():
 def test_bending_stiffness_and_no_set_below_yield(cable):
     """Bent more gently than the yield radius, the moment is EI kappa and the cable springs back straight."""
     r = bend_test(cable, 0.3, increments=40)
-    assert r["peak_moment"] == pytest.approx(r["theory_peak_moment"], rel=0.05)
+    assert r["peak_moment"] == pytest.approx(r["theory_peak_moment"], rel=0.007)
+    assert r["peak_moment"] == pytest.approx(cable.ei / 0.3, rel=0.007)
     assert r["yielded"] == 0 and r["torn"] == 0
-    assert abs(r["set_curvature"]) <= 0.3            # a set radius of over 3 m: none
+    assert abs(r["set_curvature"]) <= 0.01
 
 
 def test_permanent_set_matches_fibre_theory(cable):
@@ -132,8 +160,8 @@ def test_permanent_set_matches_fibre_theory(cable):
     model: the cable remembers the bend."""
     r = bend_test(cable, 0.07, increments=80)
     assert r["yielded"] > 0 and r["torn"] == 0
-    assert r["peak_moment"] == pytest.approx(r["theory_peak_moment"], rel=0.05)
-    assert r["set_curvature"] == pytest.approx(r["theory_set_curvature"], rel=0.08)
+    assert r["peak_moment"] == pytest.approx(r["theory_peak_moment"], rel=0.02)
+    assert r["set_curvature"] == pytest.approx(r["theory_set_curvature"], rel=0.007)
     assert 1.0 / abs(r["set_curvature"]) > 0.07       # it springs part of the way back
 
 
@@ -142,5 +170,5 @@ def test_torsion_matches_st_venant(cable):
     and its twist elements together give the cable's torsional stiffness, and it stays elastic. (The
     elements are sized from GJ, so this checks the implementation, not GJ itself.)"""
     r = twist_test(cable, 0.5)
-    assert r["torque"] == pytest.approx(r["theory_torque"], rel=0.02)
+    assert r["torque"] == pytest.approx(r["theory_torque"], rel=0.001)
     assert r["yielded"] == 0 and r["torn"] == 0

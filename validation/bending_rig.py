@@ -2,11 +2,11 @@
 """A virtual bend-test machine for OpenBeam cables, and the theory it is checked against.
 
 The rig grips a cable at both ends and bends it under displacement control:
-the far grip moves along the arc of a uniform bend of curvature kappa and turns
-with it, as a pure-bending fixture does. The grip's torque, from the collider
-wrench, is the load cell. A test loads to 1/R, then reverses until the moment
-crosses zero; the curvature there is the permanent set. Nothing is released,
-so no release dynamics enter the result, as in a real materials test.
+the far grip follows the endpoint of a polygon with uniform turn kappa
+times the bay spacing and unstretched neutral-axis chords. The load cell
+reads the far grip's torque from the collider wrench. A test loads to 1/R,
+then reverses until the moment crosses zero. The curvature there is the
+permanent set. Nothing is released, so no release dynamics enter the result.
 
 The theory is a fibre-section model of the same lattice and materials: each
 longitudinal beam (the conductors) is a bilinear elastoplastic fibre at its
@@ -133,7 +133,10 @@ def bend_test(cable: Cable, radius: float, increments: int = 100, settle: float 
         th = kappa * span
         if abs(th) < 1e-9:
             return (x_end, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)
-        rr = 1.0 / kappa
+        # The neutral axis is a polygon. A circular arc of radius 1/kappa
+        # would shorten each chord to 2*sin(kappa*seg/2)/kappa. Keep the
+        # prescribed turning angle and the unstretched bay length instead.
+        rr = seg / (2 * math.sin(kappa * seg / 2))
         return (seg + rr * math.sin(th), rr * (1 - math.cos(th)), 0.0), (math.cos(th / 2), 0, 0, math.sin(th / 2))
 
     def moment_at(kappa):
@@ -144,9 +147,19 @@ def bend_test(cable: Cable, radius: float, increments: int = 100, settle: float 
         return w.collider_wrench(end, p)[1][2]
 
     def move(k0, k1, dt=0.002):
-        substeps = max(1, int(abs(k1 - k0) * span / 0.0005))   # at most 0.5 mrad of grip rotation each
+        # Preserve the ramp duration. A quintic eases velocity and acceleration
+        # to zero before the dwell, avoiding an impulse at the load cell.
+        # Its peak normalized speed is 15/8. Limit each increment to 0.5 mrad.
+        turns = abs(k1 - k0) * span / 0.0005
+        duration = max(1, int(turns)) * dt
+        substeps = max(2, math.ceil(15 / 8 * turns))
+        dt = duration / substeps
+
+        def ramp(t):
+            return k0 + (k1 - k0) * t**3 * (10 - 15 * t + 6 * t**2)
+
         for i in range(substeps):
-            a, b = k0 + (k1 - k0) * i / substeps, k0 + (k1 - k0) * (i + 1) / substeps
+            a, b = ramp(i / substeps), ramp((i + 1) / substeps)
             pa, qa = pose(a)
             pb, _ = pose(b)
             w.set_collider_state(end, pa, qa, tuple((y - x) / dt for x, y in zip(pa, pb)), (0, 0, (b - a) * span / dt))

@@ -104,7 +104,7 @@ def main() -> int:
     colliders = [paths[k] for k in ("outlet", "grip", "ring_top", "ring_bottom", "ring_left", "ring_right",
                                     "panel_upper", "panel_lower", "panel_left", "panel_right")]
     body = SoftBody(DEFAULT_CABLE, position=route.CABLE_ORIGIN, kinematic_colliders=colliders,
-                    materials=DEFAULT_CABLE.with_suffix(".materials"), step=0.000033, node_radius=0.00118,
+                    materials=DEFAULT_CABLE.with_suffix(".materials"), step=1.7683754449671248e-05, node_radius=0.00118,
                     node_damping=6.0, friction=(0.5, 0.4), attach=[("s0_*", paths["outlet"]), ("s1_*", paths["outlet"])],
                     stress_scale=30.0, strain_scale=0.02, beam_width=0.0025)
     gripper = UsdGeom.Xformable(stage.GetPrimAtPath(paths["gripper"]))

@@ -25,7 +25,7 @@ for parts your script or controller moves:
 
 ```python
 cable = SoftBody("cat6_cable.jbeam", position=(-0.45, 0.25, 0.0), materials="cat6_cable.materials",
-                 step=33e-6, node_radius=0.00118, node_damping=6.0, friction=(0.5, 0.4),
+                 step=1.7683754449671248e-05, node_radius=0.00118, node_damping=6.0, friction=(0.5, 0.4),
                  kinematic_colliders=["/World/Outlet", "/World/Gripper/Grip"],
                  attach=[("s0_*", "/World/Outlet"), ("s1_*", "/World/Outlet")])
 cable.attach("rj_*", "/World/Gripper/Grip")   # take the plug at the next physics step

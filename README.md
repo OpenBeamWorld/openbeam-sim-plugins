@@ -32,9 +32,12 @@ A cable here is simulated, not animated. Nothing scripts its shape. A host
 moves a gripper, a spool or a robot, and the cable's response is the physics:
 how it sags, bends and twists, where it touches, the permanent set its copper
 takes, and where it is damaged. The cable model runs inside the host's own
-step, at about half real time on one CPU core for a 1 m patch cable. It needs
-no offline finite-element run and no export. The checks below compare it with
-beam theory.
+step. The checks below compare it with beam theory.
+
+For elastic centerlines with point constraints, the core also offers an
+[optional Strand C API](openbeam_core/Strand.md). It needs an external
+`Strand.h` at build time. The demos use the JBeam lattice for contact,
+twist, plasticity and damage.
 
 ### The cable model
 
@@ -75,8 +78,9 @@ along the cable, and a `.materials` file that gives the lattice its physics:
 What is approximate, and how far:
 
 - **EA is effective.** Real copper makes a cable nearly inextensible, which an
-  explicit integrator follows only at a tiny step. The shipped demos use a
-  33 µs step with their original assets. One fibre strain sets both the bend radius at which the
+  explicit integrator follows only at a tiny step. The shipped RJ45 cable
+  uses about 17.684 µs and the coil uses about 27.778 µs. One fibre strain
+  sets both the bend radius at which the
   copper yields and the pull at which it yields in tension (EA r / R_yield). So
   this cable yields under about 20 N of pull, where a real Cat6's copper
   yields near its 110 N rated pulling tension. A route that pulls a cable taut
@@ -90,8 +94,15 @@ What is approximate, and how far:
   1 % amplitude.
 - **The lattice shears.** The generator matches small-strain EA and EI in a
   repeating bay, accounting for the inclination of the diagonals and the
-  deformation of the braced sections. Coarse bays still shear appreciably in
-  a cantilever. The linear beam formula also omits finite rotations.
+  deformation of the braced sections. On even rings, `--shear-bracing auto`
+  adds diagonals between opposite nodes across a bay when the estimated
+  shear contribution to tip-force deflection exceeds 1% of the bending
+  deflection and the new ring fits inside the jacket. The estimate is
+  3 EI / (GA L²), with one bay in the clamp. The new diagonals resist
+  shear without a first-order moment arm. The generator sizes EA and EI
+  again with the extra springs. This changes the lattice radius, yield
+  pull and contact radius. Use `on` (even rings) or `off` to keep the
+  same topology when changing the length.
 - **Resolution.** A bend much tighter than one section spacing (20 mm in the
   Cat6 cable) is beyond what the lattice resolves. The twist elements fade out
   in such kinks rather than push them apart.
@@ -100,26 +111,31 @@ What is approximate, and how far:
 
 [`validation/`](validation/) holds a virtual bend-test machine. It grips a
 cable and bends it under displacement control, as a pure-bending fixture does,
-with the grip's torque as the load cell. Its results are compared with two
-independent models: Euler–Bernoulli beam theory, and a fibre-section model of
-the same section, which knows nothing of the 3-D lattice.
+with the grip's torque as the load cell. Each straight bay turns by the
+prescribed curvature times the bay length. The grip follows the endpoint
+of that polygon and eases to rest before the torque reading. The references
+are Euler–Bernoulli theory, the heavy elastica for finite rotations and
+a fibre-section model for the moment and permanent set.
 
 | Check | OpenBeam | Theory | Difference |
 | --- | --- | --- | --- |
-| Self-weight sag, 137.5 mm free span, 12 bays total | 9.630 mm | 9.424 mm (w L⁴ / 8 EI) | +2.19 % |
+| Self-weight sag, 137.5 mm free span, 12 bays total | 9.437 mm | 9.424 mm (w L⁴ / 8 EI) | +0.14 % |
 | Self-weight sag, 146.875 mm free span, 48 bays total | 12.205 mm | 12.269 mm | −0.52 % |
 | Axial reaction at 96.875 µm extension, 155 mm free span | 1.000665 N | 1 N | +0.066 % |
-| Peak moment at R 300 mm (elastic) | 0.006804 N·m | 0.006698 N·m | +1.58 % |
-| Peak moment at R 70 mm (past yield) | 0.022003 N·m | 0.022315 N·m | −1.40 % |
-| Permanent curvature after unloading from R 70 mm | 3.221 m⁻¹ | 3.181 m⁻¹ | +1.26 % |
+| Peak moment at R 300 mm (elastic) | 0.006664 N·m | 0.006698 N·m | −0.51 % |
+| Peak moment at R 70 mm (past yield) | 0.022092 N·m | 0.022315 N·m | −1.00 % |
+| Permanent curvature after unloading from R 70 mm | 3.188 m⁻¹ | 3.181 m⁻¹ | +0.22 % |
 | Torque at 0.5 rad of twist | 0.003968 N·m | 0.003969 N·m | −0.03 % |
 
 The table uses freshly generated cables. The first two rows keep the overall
 length at 150 mm and clamp two sections. The refinement test also holds the
 **free span** at 150 mm. At 12, 24 and 48 total bays, measured errors against
-the linear formula were +1.85 %, −0.07 % and −0.51 %. Separate unit force and
+the linear formula were −0.09 %, −0.07 % and −0.51 %. All seven short
+cantilevers were within 0.70 % of both gravity references. Separate unit force and
 end moment checks use the serialized springs and conductor moduli to test EA
 and EI directly. Moment and permanent set use the generated fibre model.
+These are mathematical checks on the Windows CPU build. A physical cable
+still needs calibration.
 
 ```bash
 python -m pytest validation -q
@@ -149,8 +165,9 @@ fixtures, and then set through `make_cable.py`:
 Cat6 cable about 330°, holds it, lets it go and sinks below the desk. An
 identical cable beside it is never touched. Nothing bends the cable but the
 spool. The coil it keeps is the copper's yield against the jacket's
-spring-back and the desk's friction: 243.8 mm, where the fibre-section model
-predicts 242.4 mm for a free cable. The untouched cable stays straight.
+spring-back and the desk's friction. It kept a 241.7 mm radius. The
+fibre-section model predicts 242.4 mm for a free cable. The untouched
+cable stays straight.
 
 | Straight | Wound | Let go |
 | --- | --- | --- |
@@ -179,8 +196,8 @@ Two routes differ only in when the plug turns to face the port:
 
 | Route | Threads ring | Tightest bend | Below rating | Conductor beams yielded | Peak plastic strain | Damage |
 | --- | --- | --- | --- | --- | --- | --- |
-| Turn while carrying (default) | yes | 39.0 mm | 0 s | 47 | 0.023 | none |
-| Turn while lifting (`--turn-while-lifting`) | yes | 55.6 mm | 0 s | 23 | 0.021 | none |
+| Turn while carrying (default) | yes | 51.1 mm | 0 s | 71 | 0.019 | none |
+| Turn while lifting (`--turn-while-lifting`) | yes | 55.9 mm | 0 s | 25 | 0.019 | none |
 
 A planner or a policy can use these as costs. The LeRobot environment below
 does.
@@ -199,10 +216,10 @@ every PhysX pre-step:
 
 The same core and route in two hosts:
 
-| Same route | Threads ring | Tightest bend | Yielded | Peak plastic strain | Damage | Speed |
-| --- | --- | --- | --- | --- | --- | --- |
-| MuJoCo, 2 ms step | yes | 38.95 mm | 47 | 0.0233 | none | 0.48× real time |
-| Isaac Sim, 5 ms PhysX step | yes | 39.0 mm | 49 | 0.0231 | none | 0.37× real time |
+| Same route | Threads ring | Tightest bend | Yielded | Peak plastic strain | Damage |
+| --- | --- | --- | --- | --- | --- |
+| MuJoCo, 2 ms step | yes | 51.1 mm | 71 | 0.0189 | none |
+| Headless Isaac Sim, 5 ms PhysX step | yes | 53.4 mm | 80 | 0.0227 | none |
 
 ```bash
 <isaac-sim>/python.bat isaacsim/demo_isaacsim_cable.py --app physics      # headless, JSON summary
@@ -235,9 +252,24 @@ including twist, the boot and plug, with up to 6/s of node damping.
 
 **Use the step for the generated pair.** Pass `--json` and use
 `max_stable_step_s` in seconds, or a smaller step down to the core minimum
-of 1 µs. Check large bends and contacts in your scene. The checked-in Cat6
-files and their 33 µs demo settings are a matched set from the earlier
-generator. Replacing those files also requires updating the host steps.
+of 1 µs. Check large bends and contacts in your scene. Regenerate the
+shipped pairs from the repository root with
+
+```bash
+python assets/make_cable.py --out assets/cat6_cable.jbeam --name cat6_cable --length 1 --segment 0.02 --height 0.0082 --rj45 --json
+python assets/make_cable.py --out assets/cat6_coil.jbeam --name cat6_coil --length 0.8 --segment 0.02 --height 0.0031 --json
+```
+
+Keep the RJ45 pair in `lerobot/openbeam_cable/` identical to the one in
+`assets/`. The patching hosts use the generator's RJ45 recommendation.
+The coil fixture uses a separately checked step of 2 ms / 72, above the
+conservative 21.942 µs recommendation for that mesh. Its largest
+mass-normalized eigenvalue of h²K + 2hC is 2.86 in the straight state,
+below the alternating-mode limit of 4. The grip and winding tests also
+exercise this step through release. Recheck the step after any changes
+to the assets or the scene.
+
+Other generation examples include
 
 ```bash
 python assets/make_cable.py --out my_cable.jbeam --length 1.5 --rj45
@@ -658,7 +690,7 @@ Pixel observations need OpenGL. On a headless Linux machine, set
 | Core contract tests | `build_windows.ps1` / `build_linux.sh` (CTest) | a C++ compiler | Windows, Linux |
 | MuJoCo plugin and cable demos (11) | `python -m pytest mujoco/tests` | `mujoco==4.0.0` | Windows, Linux |
 | Isaac extension binding (6) | `python -m pytest isaacsim/tests` | NumPy | Windows, Linux |
-| Cable physics validation (14) | `python -m pytest validation` | NumPy | Windows, Linux |
+| Cable physics validation (20) | `python -m pytest validation` | NumPy | Windows, Linux |
 | Isaac extension in Isaac Sim (5) | `<isaac-sim>/python.bat isaacsim/tests/isaac_coupling_check.py --app physics` (or `viewer`, `stock`) | Isaac Sim 6.2 | no |
 | Isaac extension in the GUI | see below | Isaac Sim 6.2, an RTX GPU | no |
 | LeRobot environments (22) | `python -m pytest lerobot/tests` | `lerobot==0.7.0`, `mujoco==4.0.0`; OpenGL for 4 pixel tests | Windows (without the pixel tests), Linux |
@@ -699,6 +731,9 @@ plays 3 s, saves the viewport to `$OPENBEAM_GUI_CAPTURE` and quits:
 ```
 
 ## Verification record (2026-11-07)
+
+These historical results predate the current cable assets and step settings.
+See [Validation](#validation) and [Cable demos](#cable-demos) for the current fixtures.
 
 One Windows 11 laptop: Ryzen 7 5800H, 16 GB RAM, RTX 3070 Laptop with 8 GB,
 NVIDIA driver 555.99, MSVC 14.44. MuJoCo 4.0.0, Isaac Sim 6.2.0

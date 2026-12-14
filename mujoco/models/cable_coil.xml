@@ -22,7 +22,7 @@
         <config key="jbeam" value="cat6_coil.jbeam"/>
         <config key="materials" value="cat6_coil.materials"/>
         <config key="pos" value="-0.4 0.12 0.0"/>
-        <config key="step" value="0.000033"/>
+        <config key="step" value="2.777777777777778e-05"/>
         <config key="node_radius" value="0.00118"/>
         <config key="node_damping" value="6"/>
         <config key="release" value="0.05"/>
@@ -38,7 +38,7 @@
         <config key="materials" value="cat6_coil.materials"/>
         <config key="pos" value="-0.4 -0.12 0.0"/>
         <config key="friction" value="0.5 0.4"/>
-        <config key="step" value="0.000033"/>
+        <config key="step" value="2.777777777777778e-05"/>
         <config key="node_radius" value="0.00118"/>
         <config key="node_damping" value="6"/>
         <config key="stress_scale" value="30"/>
