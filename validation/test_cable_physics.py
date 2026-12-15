@@ -61,6 +61,13 @@ def test_cantilever_sag_matches_euler_bernoulli(segments, length):
     assert sag == pytest.approx(elastica_sag(span), rel=0.007)
 
 
+def test_coarse_axial_reaction():
+    """The rigid grips suppress ring contraction at both ends of the braced span."""
+    cable = Cable(length=0.15, segment=0.15 / 12)
+    displacement = (cable.length - cable.segment) / cable.ea
+    assert axial_reaction(cable, displacement) == pytest.approx(1.0, rel=0.00066)
+
+
 def test_axial_reaction():
     """EA = 1600 N over 155 mm of free cable should give 1 N at 96.875 micrometres."""
     cable = Cable(length=0.16, segment=0.005)
@@ -77,7 +84,8 @@ def test_small_strain_rigidities(n, segments, length, ea, ei):
     w = cable.world()
     x = w.positions()
     springs = []
-    for row in json.loads(cable.jbeam.read_text())["cable"]["beams"][1:]:
+    beams = json.loads(cable.jbeam.read_text())["cable"]["beams"][1:]
+    for row in beams:
         if isinstance(row, dict):
             k = row["beamSpring"]
         else:
@@ -101,6 +109,14 @@ def test_small_strain_rigidities(n, segments, length, ea, ei):
     loads[-3*n+2::3, 2] = 1 / n
     extension, rotation, transverse = np.diag(loads.T @ np.linalg.solve(free, loads))
     span = x[-1, 0] - x[n, 0]
+    # Independently impose unit axial displacement on the entire last ring.
+    # Both grips prevent transverse motion, unlike the point-force check above.
+    if n % 2 == 0 and ["s0_0", f"s1_{n // 2}"] in beams:
+        end = np.zeros(3 * n)
+        end[::3] = 1
+        interior = free[:-3*n, :-3*n]
+        motion = np.r_[np.linalg.solve(interior, -free[:-3*n, -3*n:] @ end), end]
+        assert span * (motion @ free @ motion) == pytest.approx(ea, rel=1e-5)
     # Allow for end effects where the clamp prevents section relaxation.
     assert span / extension == pytest.approx(ea, rel=0.003)
     assert span / rotation == pytest.approx(ei, rel=0.003)

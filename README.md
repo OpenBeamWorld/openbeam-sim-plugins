@@ -99,8 +99,15 @@ What is approximate, and how far:
   shear contribution to tip-force deflection exceeds 1% of the bending
   deflection and the new ring fits inside the jacket. The estimate is
   3 EI / (GA L²), with one bay in the clamp. The new diagonals resist
-  shear without a first-order moment arm. The generator sizes EA and EI
-  again with the extra springs. This changes the lattice radius, yield
+  shear without a first-order moment arm. For a uniform diameter-braced cable,
+  the generator sizes EA over the free span between rigid end rings, with
+  one bay inside the root clamp. The grips prevent radial contraction.
+  The interior rings can still contract, so their contribution depends on
+  the number of free bays. The generator solves for the ring radius,
+  conductor spring and diameter brace rigidity together, preserving the
+  repeating bay's EI and projected shear stiffness. Other grip conditions
+  can give a different axial reaction. Plugged and unbraced designs keep
+  the periodic calibration. Bracing changes the lattice radius, yield
   pull and contact radius. Use `on` (even rings) or `off` to keep the
   same topology when changing the length.
 - **Resolution.** A bend much tighter than one section spacing (20 mm in the
@@ -121,6 +128,7 @@ a fibre-section model for the moment and permanent set.
 | --- | --- | --- | --- |
 | Self-weight sag, 137.5 mm free span, 12 bays total | 9.437 mm | 9.424 mm (w L⁴ / 8 EI) | +0.14 % |
 | Self-weight sag, 146.875 mm free span, 48 bays total | 12.205 mm | 12.269 mm | −0.52 % |
+| Axial reaction, 12 bays with 137.5 mm free span | 1.000154 N | 1 N | +0.015 % |
 | Axial reaction at 96.875 µm extension, 155 mm free span | 1.000665 N | 1 N | +0.066 % |
 | Peak moment at R 300 mm (elastic) | 0.006664 N·m | 0.006698 N·m | −0.51 % |
 | Peak moment at R 70 mm (past yield) | 0.022092 N·m | 0.022315 N·m | −1.00 % |
@@ -720,7 +728,7 @@ Pixel observations need OpenGL. On a headless Linux machine, set
 | Core contract tests | `build_windows.ps1` / `build_linux.sh` (CTest) | a C++ compiler | Windows, Linux |
 | MuJoCo plugin and cable demos (11) | `python -m pytest mujoco/tests` | `mujoco==4.0.0` | Windows, Linux |
 | Isaac extension binding (6) | `python -m pytest isaacsim/tests` | NumPy | Windows, Linux |
-| Cable physics validation (20) | `python -m pytest validation` | NumPy | Windows, Linux |
+| Cable physics validation (21) | `python -m pytest validation` | NumPy | Windows, Linux |
 | Isaac extension in Isaac Sim (5) | `<isaac-sim>/python.bat isaacsim/tests/isaac_coupling_check.py --app physics` (or `viewer`, `stock`) | Isaac Sim 6.2 | no |
 | Isaac extension in the GUI | see below | Isaac Sim 6.2, an RTX GPU | no |
 | LeRobot environments (22) | `python -m pytest lerobot/tests` | `lerobot==0.7.0`, `mujoco==4.0.0`; OpenGL for 4 pixel tests | Windows (without the pixel tests), Linux |

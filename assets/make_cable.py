@@ -11,6 +11,8 @@ stiffness to first order.) The script solves for k_long and r_lattice from
 the small-strain EA and EI of a repeating bay, including inclined diagonals
 and deformation of the braced rings. On even rings with excessive shear
 compliance the generator also connects opposing nodes across the bay.
+For uniform cables with these diameter braces the axial sizing accounts
+for two rigid grips, with one bay inside the root clamp.
 Use --shear-bracing on or off to hold the topology fixed across lengths.
 N = 4 or more keeps the
 cross-section symmetric about both bending axes; with N = 3 a fibre that has
@@ -80,7 +82,7 @@ RJ45_SIZE = (0.030, 0.012, 0.014)
 RJ45_MASS = 0.008
 NODE_DAMPING = 6.0  # /s, as in the validation rig
 # An opposite pair of nodes can also be joined across the bay. Give each
-# such brace twice the axial rigidity of a conductor (a design choice).
+# such brace twice the axial rigidity of a conductor in the periodic design.
 CROSS_EA_RATIO = 2.0
 # Scale the rings with the sum of nominal member rigidities across a
 # bay: one conductor, two half-rigidity helices and the optional brace.
@@ -137,6 +139,59 @@ def size_bay(s: float, n: int, ea: float, ei: float, cross: bool = False) -> tup
     return r, ea / axial
 
 
+def size_gripped_bay(s: float, n: int, ea: float, ei: float, span: int,
+                     radius: float, spring: float) -> tuple[float, float, float]:
+    """Correct a diameter-braced periodic design for a finite pull between rigid rings.
+
+    Match EA over the free span in bays. Preserve periodic EI and the transverse
+    stiffness under unit shear. A diameter brace has no first-order bending arm,
+    so its stiffness can be set from shear once EI fixes the conductor spring.
+    """
+    side = 2 * math.sin(math.pi / n)
+    B, D = (side * radius / s)**2, (2 * radius / s)**2
+    # Transverse projection of both helices and one diameter brace per node,
+    # omitting the common factor n*s/2 for an isotropic section.
+    shear = spring * (B / (1 + B)**1.5 + CROSS_EA_RATIO * D / (1 + D)**1.5)
+
+    def trial(r):
+        k = ei / bay_rigidities(s, n, r, cross=True)[1]
+        B, D = (side * r / s)**2, (2 * r / s)**2
+        x = (1 + B)**-1.5
+        y = (shear / k - x * B) / D
+        # As in bay_rigidities, x and y are the axial projections. With
+        # strain e and mean dilation v of the two rings, normalized bay
+        # energy is A*e^2 + 2*C*e*v + H*v^2, plus R*v_i^2 per ring.
+        A, C, H = 1 + x + y, x * B + y * D, x * B**2 + y * D**2
+        R = BRACED_RING_RATIO * n * r / (s * side)
+        # At constant force F = A*e + C*v, the free rings satisfy
+        # R*v_i + G/4*(v_{i-1} + 2*v_i + v_{i+1}) = -C*F/A.
+        # The grips have zero dilation. Sum the two decaying geometric
+        # sequences to get mean dilation relative to the periodic solution.
+        G = H - C**2 / A
+        rho = -G / (2 * R + G + 2 * math.sqrt(R * (R + G)))
+        w = rho**span
+        fraction = 1 - (1 + rho) / (1 - rho) * (1 - w) / (1 + w) / span
+        axial = n * s * k / (1 / A + (C / A)**2 * fraction / (R + G))
+        return axial, k, y * (1 + D)**1.5
+
+    # Removing end contraction stiffens the span. Increase the radius to
+    # recover compliance at fixed EI. Keep the periodic design if the
+    # specified shear leaves no positive, bracketed solution.
+    lo, hi = radius, 2 * radius
+    if trial(hi)[0] > ea:
+        return radius, spring, CROSS_EA_RATIO
+    for _ in range(48):
+        r = (lo + hi) / 2
+        axial, k, ratio = trial(r)
+        if axial > ea:
+            lo = r
+        else:
+            hi = r
+    if ratio <= 0:
+        return radius, spring, CROSS_EA_RATIO
+    return r, k, ratio
+
+
 def build(args) -> tuple[str, str, dict]:
     length, segment = args.length, args.segment
     sections = max(2, round(length / segment) + 1)
@@ -152,8 +207,12 @@ def build(args) -> tuple[str, str, dict]:
     ga = n * s * (0.5 * s / d * k_long) * (side / d)**2
     shear_ratio = 3 * args.ei / (ga * max(s, length - s)**2)
     cross = False
+    cross_ratio = CROSS_EA_RATIO
     if args.shear_bracing == "on" or (args.shear_bracing == "auto" and n % 2 == 0 and shear_ratio > 0.01):
         radius, spring = size_bay(s, n, args.ea, args.ei, cross=True)
+        if not args.rj45 and sections > 2:
+            radius, spring, cross_ratio = size_gripped_bay(
+                s, n, args.ea, args.ei, sections - 2, radius, spring)
         if args.shear_bracing == "on" or 2 * radius <= args.diameter:
             r, k_long, cross = radius, spring, True
     ring = 2.0 * r * math.sin(math.pi / n)
@@ -269,7 +328,7 @@ def build(args) -> tuple[str, str, dict]:
     for index, (a, b) in enumerate(beams_diag):
         beam(a, b, k_diag * factors[index // (2 * n)][0])
     if cross:
-        k_cross = CROSS_EA_RATIO * k_long * s / math.hypot(s, 2 * r)
+        k_cross = cross_ratio * k_long * s / math.hypot(s, 2 * r)
         for i in range(sections - 1):
             for j in range(n):
                 beam(nid(i, j), nid(i + 1, (j + n // 2) % n), k_cross)
@@ -355,6 +414,8 @@ def build(args) -> tuple[str, str, dict]:
             "diagonal_spring_n_m": k_diag, "node_damping_per_s": NODE_DAMPING,
             "node_mass_kg": node_mass, "end_node_mass_kg": node_mass / 2, "max_stable_step_s": max_step,
             "contact_radius_m": max(0.0, args.diameter / 2.0 - r), "gj_n_m2": gj, "gj_lattice_n_m2": gj_lattice}
+    if cross:
+        info["diameter_brace_ea_ratio"] = cross_ratio
     return "\n".join(lines), materials, info
 
 
