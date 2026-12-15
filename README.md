@@ -142,6 +142,36 @@ python -m pytest validation -q
 python validation/bending_rig.py 0.08 0.05   # more bend radii, printed
 ```
 
+### CPU timing
+
+Build the core and MuJoCo plugin as for the validation tests. In the
+MuJoCo test environment, install `psutil` and run from the repository root
+with an unused output path.
+
+```bash
+python -m pip install psutil
+python validation/benchmark_cable.py timings.jsonl --retries 5
+```
+
+The default is five serial rounds of sag at four resolutions, axial pull,
+elastic and permanent bends, twist, patching and coil memory. To select a
+subset use e.g. `--cases sag12 axial32`. Each start record samples other
+CPU activity over the preceding second as a percentage of total machine
+capacity, including kernel work. Above `--busy-pct` (default 5) the script
+retries up to the requested count, then flags a busy start. The run record
+also estimates background load over the complete case, including setup
+and any subprocesses. Keep other workloads idle throughout.
+
+Fixture wall time covers the rig call after generating the mesh. Demo
+wall time sums MuJoCo steps, including both cables together for coil
+memory. Step counts are native substeps per instance. Simulated seconds
+use the native counter times the step for fixtures and the host clock for
+demos. The log includes throughput per repeat, arithmetic means, wall-time
+sample standard deviation and coefficient of variation in percent.
+Flagged runs remain in the summary. Keep the JSON Lines log with the
+revision and use the same binaries, host, steps and timing boundaries
+when comparing results.
+
 ### Calibration
 
 Every number in the table can be measured on a real cable with simple
